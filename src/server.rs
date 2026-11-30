@@ -795,7 +795,11 @@ pub fn generate_secret<const N: usize>() -> String {
 mod submit {
     use constant_time_eq::constant_time_eq;
 
-    use axum::{Form, http::StatusCode, response::Html};
+    use axum::{
+        Form,
+        http::{HeaderMap, StatusCode, header::ACCEPT},
+        response::{Html, IntoResponse},
+    };
 
     use super::*;
 
@@ -809,7 +813,22 @@ mod submit {
         token: String,
     }
 
-    pub async fn submit_handler(form: Form<SubmitForm>) -> (StatusCode, Html<String>) {
+    fn wants_html(headers: &HeaderMap) -> bool {
+        headers
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"))
+    }
+
+    fn already_enrolled(csr: &str) -> anyhow::Result<bool> {
+        let pem = x509_parser::pem::parse_x509_pem(csr.as_bytes())?.1;
+        let csr_info = X509CertificationRequest::from_der(&pem.contents)?.1;
+        let cn = csr_info.certification_request_info.subject.get_cn()?;
+        Ok(CERTS.0.contains_key(cn)?)
+    }
+
+    pub async fn submit_handler(headers: HeaderMap, form: Form<SubmitForm>) -> impl IntoResponse {
+        let html = wants_html(&headers);
         let Some((expected_proxy_id, email)) = CERTS
             .get_all_pending()
             .into_iter()
@@ -818,26 +837,37 @@ mod submit {
                     .then_some((proxy_id, cert.get_email()?.to_owned()))
             })
         else {
-            return (StatusCode::UNAUTHORIZED, message("Invalid token or no pending registration found"));
+            return if already_enrolled(&form.csr).unwrap_or_default() {
+                (StatusCode::OK, message("Site is already enrolled", html))
+            } else {
+                (StatusCode::UNAUTHORIZED, message("Invalid token or no pending registration found", html))
+            };
         };
         if let Err(e) = register_new_csr(&email, &form.csr, &expected_proxy_id).await {
             tracing::error!("Failed to register CSR: {e:#?}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                message(&format!("Failed to register CSR: {e:#}")),
+                message(&format!("Failed to register CSR: {e:#}"), html),
             );
         }
         (
             StatusCode::OK,
-            message(&format!(
-                "Successfully registered CSR for {expected_proxy_id} with email {email}. You can now start the bridgehead."
-            )),
+            message(
+                &format!(
+                    "Successfully registered CSR for {expected_proxy_id} with email {email}. You can now start the bridgehead."
+                ),
+                html,
+            ),
         )
     }
 
-    fn message(inner: &str) -> Html<String> {
-        Html(format!(
-            r#"<head><style>body {{display: flex; align-items: center; justify-content: center; font-size: 50px; }} div {{ width: 50%; text-align: center }}</style></head><body><div>{inner}</div></body>"#
-        ))
+    fn message(inner: &str, html: bool) -> Result<Html<String>, String> {
+        if html {
+            Ok(Html(format!(
+                r#"<head><style>body {{display: flex; align-items: center; justify-content: center; font-size: 50px; }} div {{ width: 50%; text-align: center }}</style></head><body><div>{inner}</div></body>"#
+            )))
+        } else {
+            Err(inner.to_owned())
+        }
     }
 }

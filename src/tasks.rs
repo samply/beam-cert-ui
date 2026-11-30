@@ -32,28 +32,29 @@ enum TaskOrResult {
     Result(TaskResult),
 }
 
-
 #[component]
 pub fn Tasks() -> Element {
     let mut tasks = use_signal(IndexMap::new);
     let mut expanded = use_signal(|| None::<String>);
-    use_hook(|| spawn(async move {
-        let mut events = stream_events().await.unwrap();
-        while let Some(Ok(event)) = events.next().await {
-            match event {
-                TaskOrResult::Task(task) => {
-                    tasks.with_mut(|this| this.insert(task.id.clone(), task));
-                },
-                TaskOrResult::Result(result) => tasks.with_mut(|this| {
-                    if let Some(task) = this.get_mut(&result.for_task) {
-                        if let Some(reply) = task.replies.get_mut(&result.from) {
-                            *reply = Some(result);
-                        }
+    use_hook(|| {
+        spawn(async move {
+            let mut events = stream_events().await.unwrap();
+            while let Some(Ok(event)) = events.next().await {
+                match event {
+                    TaskOrResult::Task(task) => {
+                        tasks.with_mut(|this| this.insert(task.id.clone(), task));
                     }
-                }),
+                    TaskOrResult::Result(result) => tasks.with_mut(|this| {
+                        if let Some(task) = this.get_mut(&result.for_task) {
+                            if let Some(reply) = task.replies.get_mut(&result.from) {
+                                *reply = Some(result);
+                            }
+                        }
+                    }),
+                }
             }
-        }
-    }));
+        })
+    });
     rsx! {
         div {
             id: "status-header",
